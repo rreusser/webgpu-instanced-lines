@@ -1,0 +1,29 @@
+{
+  "canvas": { "width": 128, "height": 64 },
+  "options": { "join": "round", "cap": "round" },
+  "positions": [[-0.7, -0.5], [-0.2, 0.5], [0.2, -0.5], [0.7, 0.5]],
+  "vertexShader": [
+    "@group(1) @binding(0) var<storage, read> positions: array<vec4f>;",
+    "",
+    "struct Vertex {",
+    "  position: vec4f, // clip: space",
+    "  width: f32, /* units: pixels */",
+    "  // The names below are also variables of the library's vertex shader",
+    "  index: f32,",
+    "  miter: vec2f,",
+    "}",
+    "",
+    "fn getVertex(i: u32) -> Vertex {",
+    "  let t = f32(i) / 3.0;",
+    "  return Vertex(positions[i], 16.0, t, vec2f(1.0 - t, 0.5));",
+    "}"
+  ],
+  "shader": {
+    "type": "custom",
+    "wgsl": [
+      "fn getColor(lineCoord: vec2f, index: f32, miter: vec2f) -> vec4f {",
+      "  return vec4f(index, miter.y, miter.x, 1.0);",
+      "}"
+    ]
+  }
+}

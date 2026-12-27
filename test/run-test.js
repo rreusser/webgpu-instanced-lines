@@ -186,7 +186,7 @@ function createFragmentShader(shader, lineWidth, hasColors) {
     }
 
     case 'custom': {
-      return shader.wgsl;
+      return Array.isArray(shader.wgsl) ? shader.wgsl.join('\n') : shader.wgsl;
     }
 
     default:
@@ -198,7 +198,7 @@ async function run() {
   ensureDirectories();
 
   const config = JSON.parse(fs.readFileSync(testFile, 'utf8'));
-  const { canvas, lineWidth, options, shader } = config;
+  const { canvas, lineWidth, options, shader, vertexShader } = config;
   const canvasWidth = canvas.width;
   const canvasHeight = canvas.height;
 
@@ -262,7 +262,8 @@ async function run() {
     miterLimit: options.miterLimit,
     joinResolution: options.joinResolution || 8,
     capResolution: options.capResolution || 8,
-    vertexShaderBody: createVertexShader(lineWidth, hasColors),
+    // A fixture may bring its own WGSL, which reads its positions from @group(1) @binding(0)
+    vertexShaderBody: vertexShader ? vertexShader.join('\n') : createVertexShader(lineWidth, hasColors),
     fragmentShaderBody: createFragmentShader(shader, lineWidth, hasColors)
   };
 

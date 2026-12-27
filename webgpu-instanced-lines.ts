@@ -73,7 +73,7 @@ export interface GPULinesOptions {
   join?: JoinType;
   /** Default join resolution (default: 8) */
   joinResolution?: number;
-  /** Max resolution for round joins (default: 16) */
+  /** Max resolution for round joins (default: 8) */
   maxJoinResolution?: number;
   /** Default miter limit before switching to bevel (default: 4) */
   miterLimit?: number;
@@ -81,7 +81,7 @@ export interface GPULinesOptions {
   cap?: CapType;
   /** Default cap resolution (default: 8) */
   capResolution?: number;
-  /** Max resolution for round caps (default: 16) */
+  /** Max resolution for round caps (default: 8) */
   maxCapResolution?: number;
   /**
    * Whether to clamp indices before passing to getVertex (default: true).
@@ -152,7 +152,8 @@ function parseStructFields(code: string, structName: string | null): StructField
   const match = code.match(structRegex);
   if (!match) return [];
 
-  const body = structName ? match[1] : match[2];
+  // A comment may contain a colon, so remove comments before looking for fields
+  const body = (structName ? match[1] : match[2]).replace(/\/\/.*|\/\*[^]*?\*\//g, '');
   const fields: StructField[] = [];
 
   // Parse fields: name: type,
@@ -473,14 +474,10 @@ function createVertexShader({
   // Library debug varyings come after user varyings
   const debugVaryingStartLoc = varyings.length + 1;
 
-  // Generate varying interpolation code
-  const varyingInterpolation = varyings.map(v =>
-    `  let ${v.name} = mix(vertexB.${v.name}, vertexC.${v.name}, clamp(useC, 0.0, 1.0));`
-  ).join('\n');
-
-  // Generate output assignment for varyings
+  // Generate interpolation code for varyings. It assigns directly to the output, so
+  // that a varying may share its name with one of the variables of vertexMain.
   const varyingOutputAssign = varyings.map(v =>
-    `  output.${v.name} = ${v.name};`
+    `  output.${v.name} = mix(vertexB.${v.name}, vertexC.${v.name}, clamp(useC, 0.0, 1.0));`
   ).join('\n');
 
   return /* wgsl */`
@@ -856,7 +853,9 @@ ${clampIndices ? `  // With clampIndices, out-of-bounds indices trigger automati
     // We clamp it to avoid extending beyond the adjacent segment lengths.
     let m = select((tAB.x * tBC.y - tAB.y * tBC.x) / (1.0 + cosB), 0.0, cosB <= -0.9999);
     let mMax = min(lBC, lAB) / width;
-    if (abs(m) <= mMax && cosB > -0.9999) {
+    // A repeated point has a segment of no length beside it, whose normal is zero, so
+    // that the miter is half as long as it should be. It is clamped instead.
+    if (mMax > 0.0 && abs(m) <= mMax && cosB > -0.9999) {
       // Not clamped: both segments that meet at B draw this same corner. Computing
       // it along the shared miter vector gives them bit-identical positions. Along
       // each segment's own basis the positions differ by rounding, which leaves
@@ -974,14 +973,12 @@ ${clampIndices ? `  // With clampIndices, out-of-bounds indices trigger automati
   // The dx term accounts for join geometry extending beyond the segment
   let useC = select(0.0, 1.0, mirror) + dx * (width / lBC);
 
-  // Interpolate user varyings
-${varyingInterpolation}
-
   //----------------------------------------------------------------------------
   // Populate output structure
   //----------------------------------------------------------------------------
   output.position = pos;
   output.lineCoord = lineCoord;
+  // Interpolate user varyings
 ${varyingOutputAssign}
 
   // Debug varyings for visualization and wireframe rendering
