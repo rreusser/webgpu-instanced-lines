@@ -99,6 +99,13 @@ export interface GPULinesOptions {
    */
   clampIndices?: boolean;
   /**
+   * Name of an f32 field in the vertex struct (default: none). The segment that
+   * starts at a point is drawn only where this is greater than 0. The point is still
+   * a neighbor, so the segments beside it are joined to it. With this, one draw can
+   * hold many closed lines.
+   */
+  drawField?: string;
+  /**
    * Cut segments at the near plane, so that a segment with one end behind the
    * eye is drawn up to that plane. Width and varyings are cut with it, the cut
    * end is flat with no cap or join, and the GPU clips against the other planes.
@@ -155,6 +162,7 @@ interface VertexShaderOptions {
   widthField: string;
   varyings: StructField[];
   clampIndices: boolean;
+  drawField?: string;
   clip?: LineClip;
   perspectiveWidth: boolean;
 }
@@ -224,6 +232,7 @@ export function createGPULines(device: GPUDevice, options: GPULinesOptions): GPU
     cap = 'square',
     maxCapResolution = 8,
     clampIndices = true,
+    drawField,
     clip,
     perspectiveWidth = false,
   } = options;
@@ -266,9 +275,13 @@ export function createGPULines(device: GPUDevice, options: GPULinesOptions): GPU
     throw new Error(`Width field '${widthField}' not found in struct '${returnType}'. The vertex struct must include a width field.`);
   }
 
+  if (drawField !== undefined && !structFields.some(f => f.name === drawField)) {
+    throw new Error(`Draw field '${drawField}' not found in struct '${returnType}'`);
+  }
+
   // Everything else is a varying
-  const varyings = structFields.filter((_, i) =>
-    i !== positionIdx && i !== widthIdx
+  const varyings = structFields.filter((f, i) =>
+    i !== positionIdx && i !== widthIdx && f.name !== drawField
   );
 
   const isRound = join === 'round';
@@ -304,6 +317,7 @@ export function createGPULines(device: GPUDevice, options: GPULinesOptions): GPU
     widthField,
     varyings,
     clampIndices,
+    drawField,
     clip,
     perspectiveWidth,
   });
@@ -494,6 +508,7 @@ function createVertexShader({
   widthField,
   varyings,
   clampIndices,
+  drawField,
   clip,
   perspectiveWidth,
 }: VertexShaderOptions): string {
@@ -656,7 +671,13 @@ ${clampIndices ? `  // With clampIndices, out-of-bounds indices trigger automati
     return output;
   }
 
-  // Whether each end of the segment has a cap
+${drawField === undefined ? '' : `  // Not a segment of the line: its points are only there for the joins beside it
+  if (!(vertexB.${drawField} > 0.0)) {
+    output.lineCoord = lineCoord;
+    return output;
+  }
+
+`}  // Whether each end of the segment has a cap
   var aCap = aInvalid && uniforms.insertCaps == 1u;
   var dCap = dInvalid && uniforms.insertCaps == 1u;
 ${clip ? `

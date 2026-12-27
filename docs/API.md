@@ -37,6 +37,8 @@ interface GPULinesOptions {
   widthField?: string;         // Name of width field (default: 'width')
   clampIndices?: boolean;      // Clamp indices to [0, N-1] (default: true)
 
+  drawField?: string;          // Name of a field that turns segments off (default: none)
+
   // Lines in perspective
   clip?: { near: 0 | 1 };      // Cut segments at the near plane (default: drop them, see below)
   perspectiveWidth?: boolean;  // Divide width by w, as the position is (default: false)
@@ -166,6 +168,31 @@ gpuLines.draw(pass, {
   resolution: [canvas.width, canvas.height]
 }, [dataBindGroup]);
 ```
+
+### Many Closed Loops in One Draw: `drawField`
+
+The method above draws one loop per draw call. To draw many loops with a single one, name an `f32` field of your `Vertex` struct in `drawField`. The segment from a point to the next one is drawn only if the field is greater than zero at that point. Its points are still neighbors of the segments beside it, which are joined to it as though it were drawn.
+
+A loop then takes three extra points and a line break. The first segment and the last are only there to shape the joins:
+
+| Point | `drawField` |
+|---|---|
+| last point | 0 |
+| first point, second point, … last point | 1 |
+| first point | 0 |
+| second point | 0 |
+| line break | 0 |
+
+```wgsl
+// drawField: 'visible'
+struct Vertex {
+  position: vec4f,
+  width: f32,
+  visible: f32,  // Not passed to getColor
+}
+```
+
+Open lines may be part of the same draw, with the field set to 1 at each point.
 
 ### `clampIndices`
 

@@ -76,6 +76,7 @@ The geometry is carefully generated to optimize for high-performance rendering w
 - Bevel, miter, and round joins
 - Round, square, and butt end caps
 - Line breaks via `w = 0` sentinel value
+- Many closed loops in a single draw
 - Near-plane clipping and widths in scene units, for lines in perspective
 - A `lineCoord` varying that can be used to construct SDF stroke outlines with anti-aliasing
 
