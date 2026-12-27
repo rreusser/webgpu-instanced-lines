@@ -30,54 +30,10 @@ export interface LineClip {
   near: 0 | 1;
 }
 
-/** Options for creating a GPU lines renderer */
-export interface GPULinesOptions {
+/** Options of the lines themselves, which `createGPULines` and `createLineShader` share */
+export interface LineOptions {
   /** WGSL code with struct definition and vertex function */
   vertexShaderBody: string;
-  /** WGSL code for fragment output (getColor function, or `fragmentEntryPoint`) */
-  fragmentShaderBody: string;
-  /**
-   * Name of an `@fragment` function in fragmentShaderBody to use in place of the
-   * library's, which calls getColor and returns its color (default: none). It may
-   * take a `FragmentInput` and return anything the pipeline accepts, such as several
-   * color targets or a depth.
-   */
-  fragmentEntryPoint?: string;
-
-  //--------------------------------------------------
-  // Pipeline state - using WebGPU's native types
-  //--------------------------------------------------
-
-  /**
-   * Color target configuration (format, blending, write mask).
-   * Can be a single target or array for MRT (multiple render targets).
-   */
-  colorTargets: GPUColorTargetState | GPUColorTargetState[];
-
-  /**
-   * Depth/stencil configuration. If omitted, no depth/stencil testing.
-   * When provided, you control all aspects: format, compare function,
-   * write enable, stencil ops, depth bias, etc.
-   */
-  depthStencil?: GPUDepthStencilState;
-
-  /**
-   * Multisample configuration for MSAA. If omitted, defaults to
-   * { count: 1 } (no multisampling).
-   */
-  multisample?: GPUMultisampleState;
-
-  /**
-   * Primitive state overrides. The library controls topology (triangle-strip),
-   * but you can set cullMode, frontFace, and unclippedDepth.
-   * If you override topology, a warning will be logged but the value will be used.
-   */
-  primitive?: Partial<GPUPrimitiveState>;
-
-  //--------------------------------------------------
-  // Line-specific options
-  //--------------------------------------------------
-
   /** Name of user's vertex function (default: 'getVertex') */
   vertexFunction?: string;
   /** Name of position field in vertex struct (default: 'position') */
@@ -141,6 +97,55 @@ export interface GPULinesOptions {
   interpolation?: Record<string, string>;
 }
 
+/** Options for creating a GPU lines renderer */
+export interface GPULinesOptions extends LineOptions {
+  /** WGSL code for fragment output (getColor function, or `fragmentEntryPoint`) */
+  fragmentShaderBody: string;
+  /**
+   * Name of an `@fragment` function in fragmentShaderBody to use in place of the
+   * library's, which calls getColor and returns its color (default: none). It may
+   * take a `FragmentInput` and return anything the pipeline accepts, such as several
+   * color targets or a depth.
+   */
+  fragmentEntryPoint?: string;
+
+  //--------------------------------------------------
+  // Pipeline state - using WebGPU's native types
+  //--------------------------------------------------
+
+  /**
+   * Color target configuration (format, blending, write mask).
+   * Can be a single target or array for MRT (multiple render targets).
+   */
+  colorTargets: GPUColorTargetState | GPUColorTargetState[];
+
+  /**
+   * Depth/stencil configuration. If omitted, no depth/stencil testing.
+   * When provided, you control all aspects: format, compare function,
+   * write enable, stencil ops, depth bias, etc.
+   */
+  depthStencil?: GPUDepthStencilState;
+
+  /**
+   * Multisample configuration for MSAA. If omitted, defaults to
+   * { count: 1 } (no multisampling).
+   */
+  multisample?: GPUMultisampleState;
+
+  /**
+   * Primitive state overrides. The library controls topology (triangle-strip),
+   * but you can set cullMode, frontFace, and unclippedDepth.
+   * If you override topology, a warning will be logged but the value will be used.
+   */
+  primitive?: Partial<GPUPrimitiveState>;
+}
+
+/** Options for writing the vertex shader alone */
+export interface LineShaderOptions extends LineOptions {
+  /** Bind group of the library's uniforms, which are at binding 0 (default: 0) */
+  uniformGroup?: number;
+}
+
 /** Properties for updating uniforms */
 export interface UpdateUniformsProps {
   /** Number of vertices in the line */
@@ -153,6 +158,26 @@ export interface UpdateUniformsProps {
   joinResolution?: number;
   /** Use lower cap resolution for optimization (defaults to maxCapResolution) */
   capResolution?: number;
+}
+
+/** The vertex shader alone, for a pipeline of your own */
+export interface LineShader {
+  /**
+   * WGSL with your code, the library's uniforms and the entry point. A fragment
+   * stage may be added to it, to make one module. Beside your names it declares
+   * `Uniforms`, `uniforms`, `VertexOutput`, `invalid`, and `vertexMain`.
+   */
+  code: string;
+  /** Name of the entry point */
+  entryPoint: string;
+  /** Topology the pipeline must have */
+  topology: 'triangle-strip';
+  /** Vertices to draw per instance. A line of N points is N - 1 instances. */
+  vertexCount: number;
+  /** Bytes of the uniform buffer to bind at binding 0 of `uniformGroup` */
+  uniformSize: number;
+  /** Contents of the uniform buffer for a draw */
+  packUniforms(props: UpdateUniformsProps): ArrayBuffer;
 }
 
 /** Properties for drawing lines */
@@ -180,6 +205,7 @@ interface VertexShaderOptions {
   positionField: string;
   widthField: string;
   varyings: StructField[];
+  uniformGroup: number;
   clampIndices: boolean;
   drawField?: string;
   clip?: LineClip;
@@ -237,49 +263,18 @@ function findFunctionReturnType(code: string, functionName: string): string | nu
 }
 
 /**
- * Create a WebGPU lines renderer
+ * Find the user varyings, which are every field of the vertex struct but position,
+ * width, and `drawField`
  */
-export function createGPULines(device: GPUDevice, options: GPULinesOptions): GPULines {
-  const {
-    vertexShaderBody,
-    fragmentShaderBody,
-    fragmentEntryPoint,
-    colorTargets,
-    depthStencil,
-    multisample,
-    primitive,
-    vertexFunction = 'getVertex',
-    positionField = 'position',
-    widthField = 'width',
-    join = 'miter',
-    maxJoinResolution = 8,
-    miterLimit: defaultMiterLimit = 4,
-    cap = 'square',
-    maxCapResolution = 8,
-    clampIndices = true,
-    drawField,
-    clip,
-    perspectiveWidth = false,
-    screenCoord = false,
-    interpolation = {},
-  } = options;
-
-  // Normalize colorTargets to array
-  const targets = Array.isArray(colorTargets) ? colorTargets : [colorTargets];
-
-  // Warn if user overrides library-expected primitive settings, but respect their choice
-  if (primitive?.topology !== undefined && primitive.topology !== 'triangle-strip') {
-    console.warn(
-      `gpu-lines: primitive.topology is "${primitive.topology}". ` +
-      `This library is designed for 'triangle-strip' and may not render correctly.`
-    );
-  }
-  if (primitive?.stripIndexFormat !== undefined) {
-    console.warn(
-      `gpu-lines: primitive.stripIndexFormat is set but this library does not use indexed drawing.`
-    );
-  }
-
+function parseVaryings({
+  vertexShaderBody,
+  vertexFunction = 'getVertex',
+  positionField = 'position',
+  widthField = 'width',
+  drawField,
+  screenCoord = false,
+  interpolation = {},
+}: LineOptions): StructField[] {
   // Parse user's vertex struct to find varyings
   const returnType = findFunctionReturnType(vertexShaderBody, vertexFunction);
   if (!returnType) {
@@ -317,6 +312,37 @@ export function createGPULines(device: GPUDevice, options: GPULinesOptions): GPU
     }
   }
 
+  return varyings;
+}
+
+// Uniform buffer layout (40 bytes):
+// resolution(8) + vertCnt2(8) + miterLimit(4) + isRound(4) + pointCount(4) + insertCaps(4) + capScale(8)
+const UNIFORM_SIZE = 40;
+
+/**
+ * Write the vertex shader alone, with what is needed to draw it with a pipeline
+ * of your own
+ */
+export function createLineShader(options: LineShaderOptions): LineShader {
+  const {
+    vertexShaderBody,
+    vertexFunction = 'getVertex',
+    positionField = 'position',
+    widthField = 'width',
+    join = 'miter',
+    maxJoinResolution = 8,
+    miterLimit: defaultMiterLimit = 4,
+    cap = 'square',
+    maxCapResolution = 8,
+    clampIndices = true,
+    drawField,
+    clip,
+    perspectiveWidth = false,
+    screenCoord = false,
+    interpolation = {},
+    uniformGroup = 0,
+  } = options;
+
   const isRound = join === 'round';
   const isBevel = join === 'bevel';
   const effectiveMiterLimit = isBevel ? 0 : defaultMiterLimit;
@@ -342,118 +368,27 @@ export function createGPULines(device: GPUDevice, options: GPULinesOptions): GPU
   const vertCnt = maxRes + 3;
   const vertexCountPerInstance = vertCnt * 2;
 
-  // Generate shader code
-  const vertexShader = createVertexShader({
-    userCode: vertexShaderBody,
-    vertexFunction,
-    positionField,
-    widthField,
-    varyings,
-    clampIndices,
-    drawField,
-    clip,
-    perspectiveWidth,
-    screenCoord,
-    interpolation,
-  });
-
-  const fragmentShader = createFragmentShader({
-    userCode: fragmentShaderBody,
-    varyings,
-    entryPoint: fragmentEntryPoint,
-    screenCoord,
-    interpolation,
-  });
-
-  // Create shader modules
-  const vertexModule = device.createShaderModule({
-    label: 'gpu-lines-vertex',
-    code: vertexShader
-  });
-
-  const fragmentModule = device.createShaderModule({
-    label: 'gpu-lines-fragment',
-    code: fragmentShader
-  });
-
-  // Use 'auto' layout so user's bind groups are inferred from shader
-  const pipelineDescriptor: GPURenderPipelineDescriptor = {
-    label: 'gpu-lines',
-    layout: 'auto',
-    vertex: {
-      module: vertexModule,
-      entryPoint: 'vertexMain',
-    },
-    fragment: {
-      module: fragmentModule,
-      entryPoint: fragmentEntryPoint ?? 'fragmentMain',
-      targets,
-    },
-    primitive: {
-      topology: primitive?.topology ?? 'triangle-strip',
-      stripIndexFormat: primitive?.stripIndexFormat,
-      cullMode: primitive?.cullMode ?? 'none',
-      frontFace: primitive?.frontFace ?? 'ccw',
-      unclippedDepth: primitive?.unclippedDepth ?? false,
-    },
-  };
-
-  // Add depth/stencil state if provided (user has full control)
-  if (depthStencil) {
-    pipelineDescriptor.depthStencil = depthStencil;
-  }
-
-  // Add multisample state if provided
-  if (multisample) {
-    pipelineDescriptor.multisample = multisample;
-  }
-
-  const pipeline = device.createRenderPipeline(pipelineDescriptor);
-
-  // Uniform buffer layout (40 bytes):
-  // resolution(8) + vertCnt2(8) + miterLimit(4) + isRound(4) + pointCount(4) + insertCaps(4) + capScale(8)
-  const uniformBuffer = device.createBuffer({
-    label: 'gpu-lines-uniforms',
-    size: 40,
-    usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST
-  });
-
-  // Create uniform bind group using pipeline's inferred layout
-  const uniformBindGroup = device.createBindGroup({
-    layout: pipeline.getBindGroupLayout(0),
-    entries: [{ binding: 0, resource: { buffer: uniformBuffer } }]
-  });
-
-  // Pre-allocate uniform data buffer and cache last values to avoid redundant writes
-  const _uniformData = new ArrayBuffer(40);
-  const _f32 = new Float32Array(_uniformData);
-  const _u32 = new Uint32Array(_uniformData);
-  // Initialize values with max resolutions as defaults (can be overridden at draw-time)
-  // Using max values means it "just works" without requiring runtime parameters
-  _f32[2] = maxCapRes2;
-  _f32[3] = maxJoinRes2;
-  _f32[4] = effectiveMiterLimit * effectiveMiterLimit;
-  _u32[5] = isRound ? 1 : 0;
-  _u32[7] = insertCaps ? 1 : 0;
-  _f32[8] = capScale[0];
-  _f32[9] = capScale[1];
-  // Track last dynamic values to detect changes
-  let _lastPointCount = -1;
-  let _lastResX = -1;
-  let _lastResY = -1;
-  let _lastCapRes2 = maxCapRes2;
-  let _lastJoinRes2 = maxJoinRes2;
-  let _lastMiterLimit2 = effectiveMiterLimit * effectiveMiterLimit;
-  let _uniformsWritten = false;
-
   return {
-    getBindGroupLayout(index: number): GPUBindGroupLayout {
-      return pipeline.getBindGroupLayout(index);
-    },
+    code: createVertexShader({
+      userCode: vertexShaderBody,
+      vertexFunction,
+      positionField,
+      widthField,
+      varyings: parseVaryings(options),
+      uniformGroup,
+      clampIndices,
+      drawField,
+      clip,
+      perspectiveWidth,
+      screenCoord,
+      interpolation,
+    }),
+    entryPoint: 'vertexMain',
+    topology: 'triangle-strip',
+    vertexCount: vertexCountPerInstance,
+    uniformSize: UNIFORM_SIZE,
 
-    updateUniforms(props: UpdateUniformsProps): void {
-      const { vertexCount: pointCount, resolution } = props;
-
+    packUniforms(props: UpdateUniformsProps): ArrayBuffer {
       // Compute effective resolution values (default to max, allow override up to max)
       let capRes2 = maxCapRes2;
       if (cap === 'round' && props.capResolution !== undefined) {
@@ -474,37 +409,136 @@ export function createGPULines(device: GPUDevice, options: GPULinesOptions): GPU
       }
 
       // Compute effective miter limit (isBevel forces it to 0)
-      let miterLimit2 = _lastMiterLimit2;
-      if (!isBevel && props.miterLimit !== undefined) {
-        miterLimit2 = props.miterLimit * props.miterLimit;
-      }
+      const miterLimit = isBevel ? 0 : (props.miterLimit ?? effectiveMiterLimit);
 
-      // Only write if values changed
-      const needsUpdate = !_uniformsWritten ||
-        pointCount !== _lastPointCount ||
-        resolution[0] !== _lastResX ||
-        resolution[1] !== _lastResY ||
-        capRes2 !== _lastCapRes2 ||
-        joinRes2 !== _lastJoinRes2 ||
-        miterLimit2 !== _lastMiterLimit2;
+      const data = new ArrayBuffer(UNIFORM_SIZE);
+      const f32 = new Float32Array(data);
+      const u32 = new Uint32Array(data);
+      f32.set([...props.resolution, capRes2, joinRes2, miterLimit * miterLimit]);
+      u32.set([isRound ? 1 : 0, props.vertexCount, insertCaps ? 1 : 0], 5);
+      f32.set(capScale, 8);
+      return data;
+    },
+  };
+}
 
-      if (needsUpdate) {
-        _f32[0] = resolution[0];
-        _f32[1] = resolution[1];
-        _f32[2] = capRes2;
-        _f32[3] = joinRes2;
-        _f32[4] = miterLimit2;
-        _u32[6] = pointCount;
-        device.queue.writeBuffer(uniformBuffer, 0, _uniformData);
+/**
+ * Create a WebGPU lines renderer
+ */
+export function createGPULines(device: GPUDevice, options: GPULinesOptions): GPULines {
+  const {
+    fragmentShaderBody,
+    fragmentEntryPoint,
+    colorTargets,
+    depthStencil,
+    multisample,
+    primitive,
+    screenCoord = false,
+    interpolation = {},
+  } = options;
 
-        _lastPointCount = pointCount;
-        _lastResX = resolution[0];
-        _lastResY = resolution[1];
-        _lastCapRes2 = capRes2;
-        _lastJoinRes2 = joinRes2;
-        _lastMiterLimit2 = miterLimit2;
-        _uniformsWritten = true;
-      }
+  // Normalize colorTargets to array
+  const targets = Array.isArray(colorTargets) ? colorTargets : [colorTargets];
+
+  // Warn if user overrides library-expected primitive settings, but respect their choice
+  if (primitive?.topology !== undefined && primitive.topology !== 'triangle-strip') {
+    console.warn(
+      `gpu-lines: primitive.topology is "${primitive.topology}". ` +
+      `This library is designed for 'triangle-strip' and may not render correctly.`
+    );
+  }
+  if (primitive?.stripIndexFormat !== undefined) {
+    console.warn(
+      `gpu-lines: primitive.stripIndexFormat is set but this library does not use indexed drawing.`
+    );
+  }
+
+  // Generate shader code. The fragment shader has the uniforms in group 0 too.
+  const shader = createLineShader({ ...options, uniformGroup: 0 });
+
+  const fragmentShader = createFragmentShader({
+    userCode: fragmentShaderBody,
+    varyings: parseVaryings(options),
+    entryPoint: fragmentEntryPoint,
+    screenCoord,
+    interpolation,
+  });
+
+  // Create shader modules
+  const vertexModule = device.createShaderModule({
+    label: 'gpu-lines-vertex',
+    code: shader.code
+  });
+
+  const fragmentModule = device.createShaderModule({
+    label: 'gpu-lines-fragment',
+    code: fragmentShader
+  });
+
+  // Use 'auto' layout so user's bind groups are inferred from shader
+  const pipelineDescriptor: GPURenderPipelineDescriptor = {
+    label: 'gpu-lines',
+    layout: 'auto',
+    vertex: {
+      module: vertexModule,
+      entryPoint: shader.entryPoint,
+    },
+    fragment: {
+      module: fragmentModule,
+      entryPoint: fragmentEntryPoint ?? 'fragmentMain',
+      targets,
+    },
+    primitive: {
+      topology: primitive?.topology ?? shader.topology,
+      stripIndexFormat: primitive?.stripIndexFormat,
+      cullMode: primitive?.cullMode ?? 'none',
+      frontFace: primitive?.frontFace ?? 'ccw',
+      unclippedDepth: primitive?.unclippedDepth ?? false,
+    },
+  };
+
+  // Add depth/stencil state if provided (user has full control)
+  if (depthStencil) {
+    pipelineDescriptor.depthStencil = depthStencil;
+  }
+
+  // Add multisample state if provided
+  if (multisample) {
+    pipelineDescriptor.multisample = multisample;
+  }
+
+  const pipeline = device.createRenderPipeline(pipelineDescriptor);
+
+  const uniformBuffer = device.createBuffer({
+    label: 'gpu-lines-uniforms',
+    size: shader.uniformSize,
+    usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST
+  });
+
+  // Create uniform bind group using pipeline's inferred layout
+  const uniformBindGroup = device.createBindGroup({
+    layout: pipeline.getBindGroupLayout(0),
+    entries: [{ binding: 0, resource: { buffer: uniformBuffer } }]
+  });
+
+  // Last uniforms written, to avoid redundant writes
+  let written: Uint32Array | null = null;
+  // A miter limit given at draw-time holds until another is given
+  let miterLimit: number | undefined;
+
+  return {
+    getBindGroupLayout(index: number): GPUBindGroupLayout {
+      return pipeline.getBindGroupLayout(index);
+    },
+
+    updateUniforms(props: UpdateUniformsProps): void {
+      miterLimit = props.miterLimit ?? miterLimit;
+      const data = shader.packUniforms({ ...props, miterLimit });
+      const words = new Uint32Array(data);
+      const last = written;
+      if (last && words.every((word, i) => word === last[i])) return;
+      device.queue.writeBuffer(uniformBuffer, 0, data);
+      written = words;
     },
 
     draw(pass: GPURenderPassEncoder, props: DrawProps, bindGroups: GPUBindGroup[] = []): void {
@@ -526,7 +560,7 @@ export function createGPULines(device: GPUDevice, options: GPULinesOptions): GPU
           pass.setBindGroup(i + 1, bindGroups[i]);
         }
 
-        pass.draw(vertexCountPerInstance, instanceCount);
+        pass.draw(shader.vertexCount, instanceCount);
       }
     },
 
@@ -571,6 +605,7 @@ function createVertexShader({
   positionField,
   widthField,
   varyings,
+  uniformGroup,
   clampIndices,
   drawField,
   clip,
@@ -636,7 +671,7 @@ struct Uniforms {
   capScale: vec2f,
 }
 
-@group(0) @binding(0) var<uniform> uniforms: Uniforms;
+@group(${uniformGroup}) @binding(0) var<uniform> uniforms: Uniforms;
 
 // Vertex output - passed to fragment shader for rendering
 struct VertexOutput {

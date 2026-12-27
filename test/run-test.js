@@ -20,7 +20,7 @@ import {
   ensureDirectories
 } from './test-harness.js';
 
-import { createGPULines } from '../webgpu-instanced-lines.ts';
+import { createGPULines, createLineShader } from '../webgpu-instanced-lines.ts';
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
@@ -194,6 +194,40 @@ function createFragmentShader(shader, lineWidth, hasColors) {
   }
 }
 
+// Draw as createGPULines does, but with a pipeline made here from createLineShader.
+// The fixture's WGSL is the fragment stage, in one module with the vertex shader.
+function createOwnPipeline(device, options, fragmentStage) {
+  const { uniformGroup } = options;
+  const shader = createLineShader(options);
+  const module = device.createShaderModule({ code: shader.code + fragmentStage });
+  const pipeline = device.createRenderPipeline({
+    layout: 'auto',
+    vertex: { module, entryPoint: shader.entryPoint },
+    fragment: { module, entryPoint: 'fragmentMain', targets: [options.colorTargets] },
+    primitive: { topology: shader.topology },
+    depthStencil: options.depthStencil
+  });
+  const uniformBuffer = device.createBuffer({
+    size: shader.uniformSize,
+    usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST
+  });
+
+  return {
+    getBindGroupLayout: index => pipeline.getBindGroupLayout(index),
+    draw(pass, props, [dataBindGroup]) {
+      device.queue.writeBuffer(uniformBuffer, 0, shader.packUniforms(props));
+      pass.setPipeline(pipeline);
+      pass.setBindGroup(1, dataBindGroup);
+      pass.setBindGroup(uniformGroup, device.createBindGroup({
+        layout: pipeline.getBindGroupLayout(uniformGroup),
+        entries: [{ binding: 0, resource: { buffer: uniformBuffer } }]
+      }));
+      pass.draw(shader.vertexCount, props.vertexCount - 1);
+    },
+    destroy: () => uniformBuffer.destroy()
+  };
+}
+
 async function run() {
   ensureDirectories();
 
@@ -278,7 +312,9 @@ async function run() {
   }
 
   // Create GPU lines renderer
-  const gpuLines = createGPULines(device, gpuOptions);
+  const gpuLines = config.ownPipeline
+    ? createOwnPipeline(device, gpuOptions, gpuOptions.fragmentShaderBody)
+    : createGPULines(device, gpuOptions);
 
   // Create data buffer
   const dataBuffer = device.createBuffer({

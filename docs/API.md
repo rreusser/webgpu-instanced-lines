@@ -282,6 +282,68 @@ pass.end();
 ```
 
 
+## `createLineShader(options)`
+
+Writes the vertex shader alone, without a pipeline, buffers, or a device. Use this to draw lines with pipelines of your own, for example to draw one set of lines in several passes, to share a bind group layout, or to keep the lines and your fragment shader in one module.
+
+```typescript
+function createLineShader(options: LineShaderOptions): LineShader
+
+interface LineShader {
+  code: string;                 // WGSL: your vertexShaderBody and the vertex stage
+  entryPoint: string;           // Name of the entry point
+  topology: 'triangle-strip';   // Topology the pipeline must have
+  vertexCount: number;          // Vertices to draw per instance
+  uniformSize: number;          // Size of the library's uniform buffer, in bytes
+  packUniforms(props: UpdateUniformsProps): ArrayBuffer; // Its contents for a draw
+}
+```
+
+It takes the options of `createGPULines`, other than the fragment shader and the pipeline state, and:
+
+- `uniformGroup`: Bind group of the library's uniforms, a uniform buffer at binding 0 (default: `0`). Your `vertexShaderBody` may use any other group.
+
+The entry point returns a struct named `VertexOutput`, with `@builtin(position) position`, `lineCoord`, your varyings, `instanceID`, `triStripCoord`, and `screenCoord` when enabled. A fragment stage added to the same module can take it as its input. The other names the module declares are `Uniforms`, `uniforms`, `invalid`, and `vertexMain`.
+
+One instance is one segment, so a line of N points is N - 1 instances.
+
+```javascript
+const shader = createLineShader({ vertexShaderBody, join: 'round', uniformGroup: 2 });
+
+const module = device.createShaderModule({
+  code: shader.code + /* wgsl */`
+    @fragment
+    fn fragmentMain(input: VertexOutput) -> @location(0) vec4f {
+      return vec4f(0.2, 0.5, 0.9, 1.0);
+    }
+  `
+});
+
+const pipeline = device.createRenderPipeline({
+  layout: 'auto',
+  vertex: { module, entryPoint: shader.entryPoint },
+  fragment: { module, entryPoint: 'fragmentMain', targets: [{ format }] },
+  primitive: { topology: shader.topology }
+});
+
+const uniformBuffer = device.createBuffer({
+  size: shader.uniformSize,
+  usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST
+});
+
+// Before drawing
+device.queue.writeBuffer(uniformBuffer, 0, shader.packUniforms({
+  vertexCount: points.length,
+  resolution: [canvas.width, canvas.height]
+}));
+
+// In a render pass
+pass.setPipeline(pipeline);
+pass.setBindGroup(1, dataBindGroup);
+pass.setBindGroup(2, uniformBindGroup);
+pass.draw(shader.vertexCount, points.length - 1);
+```
+
 ## Custom Shaders
 
 The library supports custom WGSL shaders for advanced rendering effects. Provide shader code via the `fragmentShaderBody` and `vertexShaderBody` options.

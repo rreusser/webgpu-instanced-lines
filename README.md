@@ -79,6 +79,7 @@ The geometry is carefully generated to optimize for high-performance rendering w
 - Many closed loops in a single draw
 - Near-plane clipping and widths in scene units, for lines in perspective
 - A `lineCoord` varying that can be used to construct SDF stroke outlines with anti-aliasing
+- The vertex shader alone, for a pipeline of your own
 
 ### Limitations
 
