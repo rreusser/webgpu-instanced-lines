@@ -1,0 +1,49 @@
+{
+  "canvas": {
+    "width": 256,
+    "height": 128
+  },
+  "options": {
+    "join": "miter",
+    "cap": "butt",
+    "clip": {
+      "near": 0
+    },
+    "interpolation": {
+      "onScreen": "linear",
+      "lineCoord": "linear"
+    }
+  },
+  "positions": [
+    [-0.6, 0, -0.65],
+    [4, 0, -5]
+  ],
+  "vertexShader": [
+    "@group(1) @binding(0) var<storage, read> positions: array<vec4f>;",
+    "",
+    "struct Vertex {",
+    "  position: vec4f,",
+    "  width: f32,",
+    "  inSpace: f32,",
+    "  onScreen: f32,",
+    "}",
+    "",
+    "// The eye is at the origin and looks along -z. The near plane is at a distance of 0.1.",
+    "fn getVertex(index: u32) -> Vertex {",
+    "  let p = positions[index];",
+    "  let clip = vec4f(p.x * 0.5, p.y, (-10.0 * p.z - 1.0) / 9.9, -p.z);",
+    "  return Vertex(clip, 40.0, f32(index), f32(index));",
+    "}"
+  ],
+  "shader": {
+    "type": "custom",
+    "wgsl": [
+      "// Ten stripes: evenly spaced along the line in space above, and on the screen below",
+      "fn getColor(lineCoord: vec2f, inSpace: f32, onScreen: f32) -> vec4f {",
+      "  let t = select(onScreen, inSpace, lineCoord.y > 0.0);",
+      "  return vec4f(mix(vec3f(0.9, 0.4, 0.1), vec3f(0.1, 0.3, 0.6), step(0.5, fract(10.0 * t))), 1.0);",
+      "}"
+    ]
+  },
+  "depth": true
+}

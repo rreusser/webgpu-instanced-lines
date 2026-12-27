@@ -15,6 +15,7 @@ interface GPULinesOptions {
   // Shader code
   vertexShaderBody: string;   // WGSL code with struct definition and vertex function
   fragmentShaderBody: string; // WGSL code for fragment output (getColor function)
+  fragmentEntryPoint?: string; // Name of your own @fragment function (default: call getColor)
 
   // Pipeline state (WebGPU native types)
   colorTargets: GPUColorTargetState | GPUColorTargetState[];  // Format, blending, write mask
@@ -37,9 +38,15 @@ interface GPULinesOptions {
   widthField?: string;         // Name of width field (default: 'width')
   clampIndices?: boolean;      // Clamp indices to [0, N-1] (default: true)
 
+  drawField?: string;          // Name of a field that turns segments off (default: none)
+
   // Lines in perspective
   clip?: { near: 0 | 1 };      // Cut segments at the near plane (default: drop them, see below)
   perspectiveWidth?: boolean;  // Divide width by w, as the position is (default: false)
+
+  // Varyings
+  screenCoord?: boolean;       // Add a varying that is linear on the screen (default: false)
+  interpolation?: Record<string, string>; // How to interpolate varyings, by name
 }
 ```
 
@@ -167,6 +174,31 @@ gpuLines.draw(pass, {
 }, [dataBindGroup]);
 ```
 
+### Many Closed Loops in One Draw: `drawField`
+
+The method above draws one loop per draw call. To draw many loops with a single one, name an `f32` field of your `Vertex` struct in `drawField`. The segment from a point to the next one is drawn only if the field is greater than zero at that point. Its points are still neighbors of the segments beside it, which are joined to it as though it were drawn.
+
+A loop then takes three extra points and a line break. The first segment and the last are only there to shape the joins:
+
+| Point | `drawField` |
+|---|---|
+| last point | 0 |
+| first point, second point, … last point | 1 |
+| first point | 0 |
+| second point | 0 |
+| line break | 0 |
+
+```wgsl
+// drawField: 'visible'
+struct Vertex {
+  position: vec4f,
+  width: f32,
+  visible: f32,  // Not passed to getColor
+}
+```
+
+Open lines may be part of the same draw, with the field set to 1 at each point.
+
 ### `clampIndices`
 
 Controls how indices are passed to your `getVertex` function:
@@ -250,6 +282,68 @@ pass.end();
 ```
 
 
+## `createLineShader(options)`
+
+Writes the vertex shader alone, without a pipeline, buffers, or a device. Use this to draw lines with pipelines of your own, for example to draw one set of lines in several passes, to share a bind group layout, or to keep the lines and your fragment shader in one module.
+
+```typescript
+function createLineShader(options: LineShaderOptions): LineShader
+
+interface LineShader {
+  code: string;                 // WGSL: your vertexShaderBody and the vertex stage
+  entryPoint: string;           // Name of the entry point
+  topology: 'triangle-strip';   // Topology the pipeline must have
+  vertexCount: number;          // Vertices to draw per instance
+  uniformSize: number;          // Size of the library's uniform buffer, in bytes
+  packUniforms(props: UpdateUniformsProps): ArrayBuffer; // Its contents for a draw
+}
+```
+
+It takes the options of `createGPULines`, other than the fragment shader and the pipeline state, and:
+
+- `uniformGroup`: Bind group of the library's uniforms, a uniform buffer at binding 0 (default: `0`). Your `vertexShaderBody` may use any other group.
+
+The entry point returns a struct named `VertexOutput`, with `@builtin(position) position`, `lineCoord`, your varyings, `instanceID`, `triStripCoord`, and `screenCoord` when enabled. A fragment stage added to the same module can take it as its input. The other names the module declares are `Uniforms`, `uniforms`, `invalid`, and `vertexMain`.
+
+One instance is one segment, so a line of N points is N - 1 instances.
+
+```javascript
+const shader = createLineShader({ vertexShaderBody, join: 'round', uniformGroup: 2 });
+
+const module = device.createShaderModule({
+  code: shader.code + /* wgsl */`
+    @fragment
+    fn fragmentMain(input: VertexOutput) -> @location(0) vec4f {
+      return vec4f(0.2, 0.5, 0.9, 1.0);
+    }
+  `
+});
+
+const pipeline = device.createRenderPipeline({
+  layout: 'auto',
+  vertex: { module, entryPoint: shader.entryPoint },
+  fragment: { module, entryPoint: 'fragmentMain', targets: [{ format }] },
+  primitive: { topology: shader.topology }
+});
+
+const uniformBuffer = device.createBuffer({
+  size: shader.uniformSize,
+  usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST
+});
+
+// Before drawing
+device.queue.writeBuffer(uniformBuffer, 0, shader.packUniforms({
+  vertexCount: points.length,
+  resolution: [canvas.width, canvas.height]
+}));
+
+// In a render pass
+pass.setPipeline(pipeline);
+pass.setBindGroup(1, dataBindGroup);
+pass.setBindGroup(2, uniformBindGroup);
+pass.draw(shader.vertexCount, points.length - 1);
+```
+
 ## Custom Shaders
 
 The library supports custom WGSL shaders for advanced rendering effects. Provide shader code via the `fragmentShaderBody` and `vertexShaderBody` options.
@@ -287,7 +381,7 @@ Available library uniforms are `uniforms.resolution` (canvas resolution in pixel
 
 ### `fragmentShaderBody`
 
-The fragment shader controls how lines are colored. Your code must define a `getColor` function.
+The fragment shader controls how lines are colored. Your code must define a `getColor` function (or its own [entry point](#fragmententrypoint)).
 
 ```wgsl
 fn getColor(lineCoord: vec2f) -> vec4f {
@@ -301,6 +395,56 @@ The `lineCoord` parameter provides spatial information about the current fragmen
 Any fields in your `Vertex` struct beyond `position` and `width` become varyings, interpolated across the line and passed as additional parameters to `getColor`. For example, if your struct includes `dist: f32`, your function signature becomes `fn getColor(lineCoord: vec2f, dist: f32) -> vec4f`.
 
 If your shader code references `instanceID`, the library will automatically pass two additional parameters, `instanceID: f32` (segment index, negative for end caps) and `triStripCoord: vec2f` (triangle strip vertex coordinates for wireframe visualization). These are useful for debug views showing the internal triangle strip structure.
+
+### `fragmentEntryPoint`
+
+`getColor` returns the color of a single target. To write several color targets, output a depth, or use built-in values such as `position`, write the whole fragment stage and give its name as `fragmentEntryPoint`. It replaces the call to `getColor`, which is then not needed.
+
+The library declares a `FragmentInput` struct for it to take, with `lineCoord`, your varyings, `instanceID`, `triStripCoord`, and `screenCoord` when enabled.
+
+```javascript
+createGPULines(device, {
+  // ...
+  colorTargets: [{ format }, { format: 'r32uint' }],
+  fragmentEntryPoint: 'colorAndId',
+  fragmentShaderBody: /* wgsl */`
+    struct Output {
+      @location(0) color: vec4f,
+      @location(1) id: u32,
+    }
+
+    @fragment
+    fn colorAndId(input: FragmentInput) -> Output {
+      return Output(vec4f(0.2, 0.5, 0.9, 1.0), u32(round(input.id)));
+    }
+  `,
+});
+```
+
+### `interpolation`
+
+Varyings are interpolated in perspective by default, which is right for quantities that vary along the line in space. `interpolation` overrides this by name, with anything WGSL's [`@interpolate`](https://www.w3.org/TR/WGSL/#interpolation) accepts. For example, dashes measured in pixels need `'linear'`:
+
+```javascript
+interpolation: { pixelDistance: 'linear', lineCoord: 'linear, sample' }
+```
+
+It applies to your own varyings, `lineCoord`, and `screenCoord`. If `w` is the same at both ends of each segment, `'linear'` and the default are the same.
+
+### `screenCoord`
+
+`lineCoord` is relative to the width of the line. Where the width or the distance from the eye varies along a segment, multiplying it by the width does not give a distance in pixels, since the two are interpolated separately. With `screenCoord: true`, `getColor` receives one more argument, after your varyings and before `instanceID`:
+
+```wgsl
+fn getColor(lineCoord: vec2f, screenCoord: vec3f) -> vec4f { /* ... */ }
+```
+
+| Component | Description |
+|---|---|
+| `screenCoord.xy` | `lineCoord` times half the width in pixels, so that `length(screenCoord.xy)` is the distance to the center line in pixels |
+| `screenCoord.z` | Depth of the center line, `z / w` |
+
+Unlike the others, it is interpolated linearly on the screen by default.
 
 ### `lineCoord` Values
 

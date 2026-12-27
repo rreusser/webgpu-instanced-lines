@@ -1,0 +1,55 @@
+{
+  "canvas": {
+    "width": 256,
+    "height": 128
+  },
+  "options": {
+    "join": "miter",
+    "miterLimit": 10,
+    "cap": "round",
+    "drawField": "visible"
+  },
+  "positions": [
+    [-0.2, -0.55, 0],
+    [-0.8, -0.55, 1],
+    [-0.5, 0.55, 1],
+    [-0.2, -0.55, 1],
+    [-0.8, -0.55, 0],
+    [-0.5, 0.55, 0],
+    [0, 0, 0, 0],
+    [0.45, -0.5, 0],
+    [0.05, -0.5, 1],
+    [0.05, 0.5, 1],
+    [0.45, 0.5, 1],
+    [0.45, -0.5, 1],
+    [0.05, -0.5, 0],
+    [0.05, 0.5, 0],
+    [0, 0, 0, 0],
+    [0.65, -0.5, 1],
+    [0.85, 0, 1],
+    [0.65, 0.5, 1]
+  ],
+  "vertexShader": [
+    "@group(1) @binding(0) var<storage, read> positions: array<vec4f>;",
+    "",
+    "struct Vertex {",
+    "  position: vec4f,",
+    "  width: f32,",
+    "  visible: f32,",
+    "}",
+    "",
+    "// Two closed lines and an open one. Each point is x, y, whether its segment is drawn, and w.",
+    "fn getVertex(index: u32) -> Vertex {",
+    "  let p = positions[index];",
+    "  return Vertex(vec4f(p.xy, 0.0, p.w), 14.0, p.z);",
+    "}"
+  ],
+  "shader": {
+    "type": "custom",
+    "wgsl": [
+      "fn getColor(lineCoord: vec2f) -> vec4f {",
+      "  return vec4f(vec3f(0.1, 0.4, 0.8) + 0.5 * step(0.5, abs(lineCoord.y)), 1.0);",
+      "}"
+    ]
+  }
+}
