@@ -76,6 +76,7 @@ The geometry is carefully generated to optimize for high-performance rendering w
 - Bevel, miter, and round joins
 - Round, square, and butt end caps
 - Line breaks via `w = 0` sentinel value
+- Near-plane clipping and widths in scene units, for lines in perspective
 - A `lineCoord` varying that can be used to construct SDF stroke outlines with anti-aliasing
 
 ### Limitations
@@ -83,7 +84,6 @@ The geometry is carefully generated to optimize for high-performance rendering w
 - Does not apply special handling for self-intersecting lines.
 - Does not implement dashed lines (though you can compute a line distance attribute and implement dashes)
 - Does not implement stroke borders (though it exposes `lineCoord` to make it straightforward)
-- World-space line widths require custom computation in the vertex shader function.
 - Does not implement [`arcs`](https://www.w3.org/TR/svg-strokes/#CurvatureCalculation) end cap type.
 - Rapidly varying line widths render incorrectly.
 

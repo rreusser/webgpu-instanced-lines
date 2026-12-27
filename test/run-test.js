@@ -64,7 +64,7 @@ function getPatternPositions(pattern) {
 function positionsToBuffer(positions, breaks, colors) {
   // Find first non-null position to determine dimensionality
   const firstValid = positions.find(p => p !== null && p[0] !== null);
-  const is3D = firstValid && firstValid.length === 3;
+  const is3D = firstValid && firstValid.length >= 3;
   const hasColors = colors && colors.length > 0;
   const stride = hasColors ? 8 : 4;
 
@@ -86,7 +86,7 @@ function positionsToBuffer(positions, breaks, colors) {
       buffer[i * stride + 0] = pt[0];
       buffer[i * stride + 1] = pt[1];
       buffer[i * stride + 2] = is3D ? pt[2] : 0;
-      buffer[i * stride + 3] = 1;
+      buffer[i * stride + 3] = pt[3] ?? 1;
     }
 
     if (hasColors) {
@@ -255,7 +255,9 @@ async function run() {
     : undefined;
 
   // Build GPU lines options using WebGPU native state objects
+  const reversed = config.depth === 'reversed';
   const gpuOptions = {
+    ...options,
     colorTargets: blend ? { format, blend } : { format },
     join: options.join || 'miter',
     cap: options.cap || 'square',
@@ -271,7 +273,7 @@ async function run() {
     gpuOptions.depthStencil = {
       format: 'depth24plus',
       depthWriteEnabled: true,
-      depthCompare: 'less'
+      depthCompare: reversed ? 'greater' : 'less'
     };
   }
 
@@ -310,7 +312,7 @@ async function run() {
       view: depthTexture.createView(),
       depthLoadOp: 'clear',
       depthStoreOp: 'store',
-      depthClearValue: 1.0
+      depthClearValue: reversed ? 0.0 : 1.0
     };
   }
 
