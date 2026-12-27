@@ -22,6 +22,14 @@ export type JoinType = 'bevel' | 'miter' | 'round';
 /** Cap style for line endpoints */
 export type CapType = 'round' | 'square' | 'butt';
 
+/**
+ * The near plane that segments are cut at. `near` is the depth at that plane:
+ * 0 for the usual depth range (z = 0 in clip space), 1 for reversed depth (z = w).
+ */
+export interface LineClip {
+  near: 0 | 1;
+}
+
 /** Options for creating a GPU lines renderer */
 export interface GPULinesOptions {
   /** WGSL code with struct definition and vertex function */
@@ -90,6 +98,21 @@ export interface GPULinesOptions {
    * custom wrapping logic for closed loops. getVertex must use i32 parameter type.
    */
   clampIndices?: boolean;
+  /**
+   * Cut segments at the near plane, so that a segment with one end behind the
+   * eye is drawn up to that plane. Width and varyings are cut with it, the cut
+   * end is flat with no cap or join, and the GPU clips against the other planes.
+   * A line break is then a NaN x or z = w = 0, since w alone is 0 at any place
+   * beside the eye. If omitted, a segment with an end outside -1 <= z/w <= 1 is
+   * dropped, which is only right when no point is behind the eye.
+   */
+  clip?: LineClip;
+  /**
+   * Whether width is in pixels at w = 1, to be divided by w as the position is
+   * (default: false). A width in scene units is then a constant, and a width of n
+   * pixels is n * w. The division comes after the cut of `clip`.
+   */
+  perspectiveWidth?: boolean;
 }
 
 /** Properties for updating uniforms */
@@ -132,6 +155,8 @@ interface VertexShaderOptions {
   widthField: string;
   varyings: StructField[];
   clampIndices: boolean;
+  clip?: LineClip;
+  perspectiveWidth: boolean;
 }
 
 /** Internal options for creating fragment shader */
@@ -199,6 +224,8 @@ export function createGPULines(device: GPUDevice, options: GPULinesOptions): GPU
     cap = 'square',
     maxCapResolution = 8,
     clampIndices = true,
+    clip,
+    perspectiveWidth = false,
   } = options;
 
   // Normalize colorTargets to array
@@ -277,6 +304,8 @@ export function createGPULines(device: GPUDevice, options: GPULinesOptions): GPU
     widthField,
     varyings,
     clampIndices,
+    clip,
+    perspectiveWidth,
   });
 
   const fragmentShader = createFragmentShader({
@@ -465,7 +494,12 @@ function createVertexShader({
   widthField,
   varyings,
   clampIndices,
+  clip,
+  perspectiveWidth,
 }: VertexShaderOptions): string {
+  // How far in front of the near plane a clip-space position is, times w
+  const inFront = (p: string): string => (clip?.near === 1 ? `(${p}.w - ${p}.z)` : `${p}.z`);
+
   // Generate varying declarations for VertexOutput
   const varyingOutputDecls = varyings.map((v, i) =>
     `  @location(${i + 1}) ${v.name}: ${v.type},`
@@ -477,7 +511,7 @@ function createVertexShader({
   // Generate interpolation code for varyings. It assigns directly to the output, so
   // that a varying may share its name with one of the variables of vertexMain.
   const varyingOutputAssign = varyings.map(v =>
-    `  output.${v.name} = mix(vertexB.${v.name}, vertexC.${v.name}, clamp(useC, 0.0, 1.0));`
+    `  output.${v.name} = mix(vertexB.${v.name}, vertexC.${v.name}, ${clip ? 'mix(cut.x, cut.y, clamp(useC, 0.0, 1.0))' : 'clamp(useC, 0.0, 1.0)'});`
   ).join('\n');
 
   return /* wgsl */`
@@ -545,7 +579,8 @@ ${userCode}
 
 // Check if a position represents a line break (NaN or w=0 signals invalid point)
 fn invalid(p: vec4f) -> bool {
-  return p.w == 0.0 || p.x != p.x;  // p.x != p.x is a NaN check
+${clip ? `  // w = 0 behind the near plane is a place beside the eye, not a break
+  return (p.w == 0.0 && ${inFront('p')} >= 0.0) || p.x != p.x;` : `  return p.w == 0.0 || p.x != p.x;  // p.x != p.x is a NaN check`}
 }
 
 @vertex
@@ -621,6 +656,44 @@ ${clampIndices ? `  // With clampIndices, out-of-bounds indices trigger automati
     return output;
   }
 
+  // Whether each end of the segment has a cap
+  var aCap = aInvalid && uniforms.insertCaps == 1u;
+  var dCap = dInvalid && uniforms.insertCaps == 1u;
+${clip ? `
+  //----------------------------------------------------------------------------
+  // Cut the segment at the near plane
+  //----------------------------------------------------------------------------
+  // This happens in clip space, before dividing by w, which is negative behind
+  // the eye. An end that is cut is flat: no cap and no join.
+  let nA = ${inFront('pA')};
+  let nB = ${inFront('pB')};
+  let nC = ${inFront('pC')};
+  let nD = ${inFront('pD')};
+  if (min(nB, nC) < 0.0 && max(nB, nC) <= 0.0) {
+    return output;
+  }
+  // The part of B→C that is drawn
+  let cut = vec2f(
+    select(0.0, nB / (nB - nC), nB < 0.0),
+    select(1.0, nB / (nB - nC), nC < 0.0)
+  );
+  if (nB < 0.0 || (nB == 0.0 && nA < 0.0 && !aInvalid)) {
+    aInvalid = true;
+    aCap = false;
+  } else if (nA < 0.0 && !aInvalid) {
+    // The neighbor is cut too, so that the join at B turns the right way
+    pA = mix(pB, pA, nB / (nB - nA));
+  }
+  if (nC < 0.0 || (nC == 0.0 && nD < 0.0 && !dInvalid)) {
+    dInvalid = true;
+    dCap = false;
+  } else if (nD < 0.0 && !dInvalid) {
+    pD = mix(pC, pD, nC / (nC - nD));
+  }
+  let start = mix(pB, pC, cut.x);
+  pC = mix(pB, pC, cut.y);
+  pB = start;
+` : ''}
   //----------------------------------------------------------------------------
   // Compute vertex allocation for this instance's triangle strip
   //----------------------------------------------------------------------------
@@ -633,8 +706,8 @@ ${clampIndices ? `  // With clampIndices, out-of-bounds indices trigger automati
   let joinRes = uniforms.vertCnt2.y;  // 2 × join resolution (for round joins)
 
   // Choose cap resolution for line ends, join resolution for interior points
-  let resB = select(joinRes, capRes, aInvalid && uniforms.insertCaps == 1u);
-  let resC = select(joinRes, capRes, dInvalid && uniforms.insertCaps == 1u);
+  let resB = select(joinRes, capRes, aCap);
+  let resC = select(joinRes, capRes, dCap);
   let vB = resB + 3.0;   // Vertices for B-side (start) half
   let vC = resC + 3.0;   // Vertices for C-side (end) half
   let vTotal = vB + vC;  // Total vertices in this instance's triangle strip
@@ -669,15 +742,15 @@ ${clampIndices ? `  // With clampIndices, out-of-bounds indices trigger automati
   pC = vec4f(vec3f(pC.xy * uniforms.resolution, pC.z) / pC.w, 1.0);
   pD = vec4f(vec3f(pD.xy * uniforms.resolution, pD.z) / wD, 1.0);
 
-  // Depth culling: skip segments entirely outside the view frustum
+${clip ? '' : `  // Depth culling: skip segments entirely outside the view frustum
   if (max(abs(pB.z), abs(pC.z)) > 1.0) {
     output.lineCoord = lineCoord;
     return output;
   }
-
+`}
   // Compute cap status before mirror swap (for debug varyings - used later)
-  let isStartCap = aInvalid && uniforms.insertCaps == 1u;
-  let isEndCap = dInvalid && uniforms.insertCaps == 1u;
+  let isStartCap = aCap;
+  let isEndCap = dCap;
 
   //----------------------------------------------------------------------------
   // Mirror swap: reverse perspective for second half of triangle strip
@@ -692,6 +765,7 @@ ${clampIndices ? `  // With clampIndices, out-of-bounds indices trigger automati
     let tmp = pC; pC = pB; pB = tmp;
     let tmp2 = pD; pD = pA; pA = tmp2;
     let tmpInv = dInvalid; dInvalid = aInvalid; aInvalid = tmpInv;
+    aCap = dCap;
   }
 
   //----------------------------------------------------------------------------
@@ -705,10 +779,10 @@ ${clampIndices ? `  // With clampIndices, out-of-bounds indices trigger automati
   //
   // Similarly for D if invalid (though D typically just needs extrapolation
   // for join calculations).
-  let isCap = aInvalid && uniforms.insertCaps == 1u;
+  let isCap = aCap;
 
   if (aInvalid) {
-    if (uniforms.insertCaps == 1u) {
+    if (isCap) {
       // Cap: mirror A across B to produce 180° turn geometry
       pA = pC;
     } else {
@@ -827,7 +901,7 @@ ${clampIndices ? `  // With clampIndices, out-of-bounds indices trigger automati
   lineCoord.y = dirB * mirrorSign;
 
   // Get line width from the appropriate vertex (B for first half, C for mirrored half)
-  let width = select(vertexB.${widthField}, vertexC.${widthField}, mirror);
+  let width = ${clip ? `mix(vertexB.${widthField}, vertexC.${widthField}, select(cut.x, cut.y, mirror))` : `select(vertexB.${widthField}, vertexC.${widthField}, mirror)`}${perspectiveWidth ? ' / pw' : ''};
   let roundOrCap = uniforms.isRound == 1u || isCap;
 
   //----------------------------------------------------------------------------

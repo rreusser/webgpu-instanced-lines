@@ -36,6 +36,10 @@ interface GPULinesOptions {
   positionField?: string;      // Name of position field (default: 'position')
   widthField?: string;         // Name of width field (default: 'width')
   clampIndices?: boolean;      // Clamp indices to [0, N-1] (default: true)
+
+  // Lines in perspective
+  clip?: { near: 0 | 1 };      // Cut segments at the near plane (default: drop them, see below)
+  perspectiveWidth?: boolean;  // Divide width by w, as the position is (default: false)
 }
 ```
 
@@ -125,7 +129,7 @@ If you don't need round joins or caps, you can set `maxJoinResolution` and `maxC
 
 ### Line Breaks
 
-Insert a point with `w = 0` (or `NaN` for any coordinate) to create a line break. This splits the line into separate segments, each with its own end caps.
+Insert a point with `w = 0` (or `NaN` for any coordinate) to create a line break. This splits the line into separate segments, each with its own end caps. When using [`clip`](#clip), `w = 0` is a line break only if `z = 0` too.
 
 | Continuous line | With line break (`w: 0`) |
 |:---:|:---:|
@@ -173,6 +177,34 @@ Controls how indices are passed to your `getVertex` function:
 | `false` | `i32` | Raw indices passed (-1, N, etc.). User handles wrapping. No automatic caps from bounds. |
 
 When `clampIndices: false`, you can still trigger caps by returning an invalid position (`w = 0` or `NaN`) from `getVertex`.
+
+## Lines in Perspective
+
+### `clip`
+
+By default, a segment is dropped when either end is outside of the depth range (`-1 <= z/w <= 1`). That works for lines entirely in front of the camera, but a segment that passes the camera disappears entirely, along with the part of it that is in view.
+
+With `clip`, segments are instead cut at the near plane in clip space, before dividing by `w`. `near` is the depth at the near plane:
+
+| `clip` | Near plane | Use with |
+|---|---|---|
+| `{ near: 0 }` | `z = 0` | the usual depth range, 0 at the near plane and 1 at the far plane |
+| `{ near: 1 }` | `z = w` | reversed depth, 1 at the near plane and 0 at the far plane |
+
+Width and varyings are cut along with the segment. The cut end is flat, with no cap or join. The GPU clips triangles against the other planes, the far plane included.
+
+With `clip`, `w = 0` alone is not a line break, since it is also the value of any point beside the eye. Use `NaN` for `x`, or zero for both `z` and `w`, such as `vec4f(0)`.
+
+### `perspectiveWidth`
+
+`width` is in pixels by default. With `perspectiveWidth: true`, it is divided by `w` in the vertex shader, so that lines get thinner with distance. For a perspective projection, a width in scene units is then a constant,
+
+```wgsl
+// projection[1][1] is 1 / tan(fovy / 2)
+let width = widthInSceneUnits * projection[1][1] * 0.5 * uniforms.resolution.y;
+```
+
+and a width of `n` pixels is `n * position.w`, so the two may be mixed in one line. When combined with `clip`, prefer this to dividing by `w` in `getVertex`: the width is cut before it is divided, so it is finite even if one end of the segment is behind the eye.
 
 ## Drawing
 
