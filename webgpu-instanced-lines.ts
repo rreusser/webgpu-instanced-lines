@@ -152,7 +152,8 @@ function parseStructFields(code: string, structName: string | null): StructField
   const match = code.match(structRegex);
   if (!match) return [];
 
-  const body = structName ? match[1] : match[2];
+  // A comment may contain a colon, so remove comments before looking for fields
+  const body = (structName ? match[1] : match[2]).replace(/\/\/.*|\/\*[^]*?\*\//g, '');
   const fields: StructField[] = [];
 
   // Parse fields: name: type,
@@ -473,14 +474,10 @@ function createVertexShader({
   // Library debug varyings come after user varyings
   const debugVaryingStartLoc = varyings.length + 1;
 
-  // Generate varying interpolation code
-  const varyingInterpolation = varyings.map(v =>
-    `  let ${v.name} = mix(vertexB.${v.name}, vertexC.${v.name}, clamp(useC, 0.0, 1.0));`
-  ).join('\n');
-
-  // Generate output assignment for varyings
+  // Generate interpolation code for varyings. It assigns directly to the output, so
+  // that a varying may share its name with one of the variables of vertexMain.
   const varyingOutputAssign = varyings.map(v =>
-    `  output.${v.name} = ${v.name};`
+    `  output.${v.name} = mix(vertexB.${v.name}, vertexC.${v.name}, clamp(useC, 0.0, 1.0));`
   ).join('\n');
 
   return /* wgsl */`
@@ -974,14 +971,12 @@ ${clampIndices ? `  // With clampIndices, out-of-bounds indices trigger automati
   // The dx term accounts for join geometry extending beyond the segment
   let useC = select(0.0, 1.0, mirror) + dx * (width / lBC);
 
-  // Interpolate user varyings
-${varyingInterpolation}
-
   //----------------------------------------------------------------------------
   // Populate output structure
   //----------------------------------------------------------------------------
   output.position = pos;
   output.lineCoord = lineCoord;
+  // Interpolate user varyings
 ${varyingOutputAssign}
 
   // Debug varyings for visualization and wireframe rendering
