@@ -73,7 +73,7 @@ export interface GPULinesOptions {
   join?: JoinType;
   /** Default join resolution (default: 8) */
   joinResolution?: number;
-  /** Max resolution for round joins (default: 16) */
+  /** Max resolution for round joins (default: 8) */
   maxJoinResolution?: number;
   /** Default miter limit before switching to bevel (default: 4) */
   miterLimit?: number;
@@ -81,7 +81,7 @@ export interface GPULinesOptions {
   cap?: CapType;
   /** Default cap resolution (default: 8) */
   capResolution?: number;
-  /** Max resolution for round caps (default: 16) */
+  /** Max resolution for round caps (default: 8) */
   maxCapResolution?: number;
   /**
    * Whether to clamp indices before passing to getVertex (default: true).
