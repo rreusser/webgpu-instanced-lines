@@ -853,7 +853,9 @@ ${clampIndices ? `  // With clampIndices, out-of-bounds indices trigger automati
     // We clamp it to avoid extending beyond the adjacent segment lengths.
     let m = select((tAB.x * tBC.y - tAB.y * tBC.x) / (1.0 + cosB), 0.0, cosB <= -0.9999);
     let mMax = min(lBC, lAB) / width;
-    if (abs(m) <= mMax && cosB > -0.9999) {
+    // A repeated point has a segment of no length beside it, whose normal is zero, so
+    // that the miter is half as long as it should be. It is clamped instead.
+    if (mMax > 0.0 && abs(m) <= mMax && cosB > -0.9999) {
       // Not clamped: both segments that meet at B draw this same corner. Computing
       // it along the shared miter vector gives them bit-identical positions. Along
       // each segment's own basis the positions differ by rounding, which leaves

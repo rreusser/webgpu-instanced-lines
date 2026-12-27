@@ -1,0 +1,10 @@
+{
+  "canvas": { "width": 400, "height": 300 },
+  "lineWidth": 60,
+  "options": { "join": "miter", "miterLimit": 4, "cap": "butt" },
+  "positions": [[-0.7, -0.5], [-0.2, 0.4], [-0.2, 0.4], [0.7, 0.1], [0.7, 0.1]],
+  "shader": {
+    "type": "custom",
+    "wgsl": "fn getColor(lineCoord: vec2f) -> vec4f { return vec4f(0.1, 0.4, 0.8, 1.0); }"
+  }
+}
