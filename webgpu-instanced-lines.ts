@@ -855,7 +855,17 @@ ${clampIndices ? `  // With clampIndices, out-of-bounds indices trigger automati
     // The miter extension is: m = sin(angle) / (1 + cos(angle)) = tan(angle/2)
     // We clamp it to avoid extending beyond the adjacent segment lengths.
     let m = select((tAB.x * tBC.y - tAB.y * tBC.x) / (1.0 + cosB), 0.0, cosB <= -0.9999);
-    xy = vec2f(min(abs(m), min(lBC, lAB) / width), -1.0);
+    let mMax = min(lBC, lAB) / width;
+    if (abs(m) <= mMax && cosB > -0.9999) {
+      // Not clamped: both segments that meet at B draw this same corner. Computing
+      // it along the shared miter vector gives them bit-identical positions. Along
+      // each segment's own basis the positions differ by rounding, which leaves
+      // pinholes along the join of a wide line.
+      yBasis = miter;
+      xy = vec2f(0.0, -1.0 / dot(miter, miter));
+    } else {
+      xy = vec2f(min(abs(m), mMax), -1.0);
+    }
     lineCoord.y = -lineCoord.y;  // Flip sign for inner side
   } else {
     //--------------------------------------------------------------------------
