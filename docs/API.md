@@ -15,6 +15,7 @@ interface GPULinesOptions {
   // Shader code
   vertexShaderBody: string;   // WGSL code with struct definition and vertex function
   fragmentShaderBody: string; // WGSL code for fragment output (getColor function)
+  fragmentEntryPoint?: string; // Name of your own @fragment function (default: call getColor)
 
   // Pipeline state (WebGPU native types)
   colorTargets: GPUColorTargetState | GPUColorTargetState[];  // Format, blending, write mask
@@ -42,6 +43,10 @@ interface GPULinesOptions {
   // Lines in perspective
   clip?: { near: 0 | 1 };      // Cut segments at the near plane (default: drop them, see below)
   perspectiveWidth?: boolean;  // Divide width by w, as the position is (default: false)
+
+  // Varyings
+  screenCoord?: boolean;       // Add a varying that is linear on the screen (default: false)
+  interpolation?: Record<string, string>; // How to interpolate varyings, by name
 }
 ```
 
@@ -314,7 +319,7 @@ Available library uniforms are `uniforms.resolution` (canvas resolution in pixel
 
 ### `fragmentShaderBody`
 
-The fragment shader controls how lines are colored. Your code must define a `getColor` function.
+The fragment shader controls how lines are colored. Your code must define a `getColor` function (or its own [entry point](#fragmententrypoint)).
 
 ```wgsl
 fn getColor(lineCoord: vec2f) -> vec4f {
@@ -328,6 +333,56 @@ The `lineCoord` parameter provides spatial information about the current fragmen
 Any fields in your `Vertex` struct beyond `position` and `width` become varyings, interpolated across the line and passed as additional parameters to `getColor`. For example, if your struct includes `dist: f32`, your function signature becomes `fn getColor(lineCoord: vec2f, dist: f32) -> vec4f`.
 
 If your shader code references `instanceID`, the library will automatically pass two additional parameters, `instanceID: f32` (segment index, negative for end caps) and `triStripCoord: vec2f` (triangle strip vertex coordinates for wireframe visualization). These are useful for debug views showing the internal triangle strip structure.
+
+### `fragmentEntryPoint`
+
+`getColor` returns the color of a single target. To write several color targets, output a depth, or use built-in values such as `position`, write the whole fragment stage and give its name as `fragmentEntryPoint`. It replaces the call to `getColor`, which is then not needed.
+
+The library declares a `FragmentInput` struct for it to take, with `lineCoord`, your varyings, `instanceID`, `triStripCoord`, and `screenCoord` when enabled.
+
+```javascript
+createGPULines(device, {
+  // ...
+  colorTargets: [{ format }, { format: 'r32uint' }],
+  fragmentEntryPoint: 'colorAndId',
+  fragmentShaderBody: /* wgsl */`
+    struct Output {
+      @location(0) color: vec4f,
+      @location(1) id: u32,
+    }
+
+    @fragment
+    fn colorAndId(input: FragmentInput) -> Output {
+      return Output(vec4f(0.2, 0.5, 0.9, 1.0), u32(round(input.id)));
+    }
+  `,
+});
+```
+
+### `interpolation`
+
+Varyings are interpolated in perspective by default, which is right for quantities that vary along the line in space. `interpolation` overrides this by name, with anything WGSL's [`@interpolate`](https://www.w3.org/TR/WGSL/#interpolation) accepts. For example, dashes measured in pixels need `'linear'`:
+
+```javascript
+interpolation: { pixelDistance: 'linear', lineCoord: 'linear, sample' }
+```
+
+It applies to your own varyings, `lineCoord`, and `screenCoord`. If `w` is the same at both ends of each segment, `'linear'` and the default are the same.
+
+### `screenCoord`
+
+`lineCoord` is relative to the width of the line. Where the width or the distance from the eye varies along a segment, multiplying it by the width does not give a distance in pixels, since the two are interpolated separately. With `screenCoord: true`, `getColor` receives one more argument, after your varyings and before `instanceID`:
+
+```wgsl
+fn getColor(lineCoord: vec2f, screenCoord: vec3f) -> vec4f { /* ... */ }
+```
+
+| Component | Description |
+|---|---|
+| `screenCoord.xy` | `lineCoord` times half the width in pixels, so that `length(screenCoord.xy)` is the distance to the center line in pixels |
+| `screenCoord.z` | Depth of the center line, `z / w` |
+
+Unlike the others, it is interpolated linearly on the screen by default.
 
 ### `lineCoord` Values
 

@@ -34,8 +34,15 @@ export interface LineClip {
 export interface GPULinesOptions {
   /** WGSL code with struct definition and vertex function */
   vertexShaderBody: string;
-  /** WGSL code for fragment output (getColor function) */
+  /** WGSL code for fragment output (getColor function, or `fragmentEntryPoint`) */
   fragmentShaderBody: string;
+  /**
+   * Name of an `@fragment` function in fragmentShaderBody to use in place of the
+   * library's, which calls getColor and returns its color (default: none). It may
+   * take a `FragmentInput` and return anything the pipeline accepts, such as several
+   * color targets or a depth.
+   */
+  fragmentEntryPoint?: string;
 
   //--------------------------------------------------
   // Pipeline state - using WebGPU's native types
@@ -120,6 +127,18 @@ export interface GPULinesOptions {
    * pixels is n * w. The division comes after the cut of `clip`.
    */
   perspectiveWidth?: boolean;
+  /**
+   * Whether to add a varying `screenCoord: vec3f` of quantities that are linear on
+   * the screen (default: false). xy is lineCoord times half the width in pixels, and
+   * z is the depth, z / w. getColor receives it after the user varyings.
+   */
+  screenCoord?: boolean;
+  /**
+   * How varyings are interpolated, by name, as WGSL's `@interpolate` takes it, for
+   * example `{ dist: 'linear' }`. Names are those of user varyings, `lineCoord`, and
+   * `screenCoord` (default there: 'linear'). Anything else is in perspective.
+   */
+  interpolation?: Record<string, string>;
 }
 
 /** Properties for updating uniforms */
@@ -165,12 +184,17 @@ interface VertexShaderOptions {
   drawField?: string;
   clip?: LineClip;
   perspectiveWidth: boolean;
+  screenCoord: boolean;
+  interpolation: Record<string, string>;
 }
 
 /** Internal options for creating fragment shader */
 interface FragmentShaderOptions {
   userCode: string;
   varyings: StructField[];
+  entryPoint?: string;
+  screenCoord: boolean;
+  interpolation: Record<string, string>;
 }
 
 /**
@@ -219,6 +243,7 @@ export function createGPULines(device: GPUDevice, options: GPULinesOptions): GPU
   const {
     vertexShaderBody,
     fragmentShaderBody,
+    fragmentEntryPoint,
     colorTargets,
     depthStencil,
     multisample,
@@ -235,6 +260,8 @@ export function createGPULines(device: GPUDevice, options: GPULinesOptions): GPU
     drawField,
     clip,
     perspectiveWidth = false,
+    screenCoord = false,
+    interpolation = {},
   } = options;
 
   // Normalize colorTargets to array
@@ -284,6 +311,12 @@ export function createGPULines(device: GPUDevice, options: GPULinesOptions): GPU
     i !== positionIdx && i !== widthIdx && f.name !== drawField
   );
 
+  for (const name of Object.keys(interpolation)) {
+    if (name !== 'lineCoord' && !(screenCoord && name === 'screenCoord') && !varyings.some(f => f.name === name)) {
+      throw new Error(`Cannot set interpolation of '${name}', which is not a varying`);
+    }
+  }
+
   const isRound = join === 'round';
   const isBevel = join === 'bevel';
   const effectiveMiterLimit = isBevel ? 0 : defaultMiterLimit;
@@ -320,11 +353,16 @@ export function createGPULines(device: GPUDevice, options: GPULinesOptions): GPU
     drawField,
     clip,
     perspectiveWidth,
+    screenCoord,
+    interpolation,
   });
 
   const fragmentShader = createFragmentShader({
     userCode: fragmentShaderBody,
     varyings,
+    entryPoint: fragmentEntryPoint,
+    screenCoord,
+    interpolation,
   });
 
   // Create shader modules
@@ -348,7 +386,7 @@ export function createGPULines(device: GPUDevice, options: GPULinesOptions): GPU
     },
     fragment: {
       module: fragmentModule,
-      entryPoint: 'fragmentMain',
+      entryPoint: fragmentEntryPoint ?? 'fragmentMain',
       targets,
     },
     primitive: {
@@ -499,6 +537,32 @@ export function createGPULines(device: GPUDevice, options: GPULinesOptions): GPU
 }
 
 /**
+ * Declare a varying, which must be interpolated alike in both stages
+ */
+function declareVarying(
+  location: number,
+  { name, type }: StructField,
+  interpolation: Record<string, string>
+): string {
+  const how = interpolation[name] ?? (name === 'screenCoord' ? 'linear' : undefined);
+  return `@location(${location}) ${how ? `@interpolate(${how}) ` : ''}${name}: ${type},`;
+}
+
+/**
+ * Declare screenCoord, last of the varyings, if it was asked for
+ */
+function declareScreenCoord(
+  screenCoord: boolean,
+  varyings: StructField[],
+  interpolation: Record<string, string>
+): string {
+  if (!screenCoord) return '';
+  return `
+  // Linear on the screen: lineCoord in pixels, and the depth z / w
+  ${declareVarying(varyings.length + 3, { name: 'screenCoord', type: 'vec3f' }, interpolation)}`;
+}
+
+/**
  * Create the vertex shader
  */
 function createVertexShader({
@@ -511,13 +575,15 @@ function createVertexShader({
   drawField,
   clip,
   perspectiveWidth,
+  screenCoord,
+  interpolation,
 }: VertexShaderOptions): string {
   // How far in front of the near plane a clip-space position is, times w
   const inFront = (p: string): string => (clip?.near === 1 ? `(${p}.w - ${p}.z)` : `${p}.z`);
 
   // Generate varying declarations for VertexOutput
   const varyingOutputDecls = varyings.map((v, i) =>
-    `  @location(${i + 1}) ${v.name}: ${v.type},`
+    `  ${declareVarying(i + 1, v, interpolation)}`
   ).join('\n');
 
   // Library debug varyings come after user varyings
@@ -580,13 +646,13 @@ struct VertexOutput {
   //   x: signed distance into cap (-1 to 0 for start caps, 0 to +1 for end caps, 0 for segments/joins)
   //   y: signed distance from line center (-1 at edge, 0 at center, 1 at opposite edge)
   // Note: The sign of x indicates which cap (start vs end), sign of y indicates which side of the line
-  @location(0) lineCoord: vec2f,
+  ${declareVarying(0, { name: 'lineCoord', type: 'vec2f' }, interpolation)}
 ${varyingOutputDecls}
   // Debug varyings for visualization and debugging:
   // instanceID: Segment index (negative for cap vertices to distinguish them)
   @location(${debugVaryingStartLoc}) instanceID: f32,
   // triStripCoord: Position within triangle strip (x: pair index, y: top=1/bottom=0)
-  @location(${debugVaryingStartLoc + 1}) triStripCoord: vec2f,
+  @location(${debugVaryingStartLoc + 1}) triStripCoord: vec2f,${declareScreenCoord(screenCoord, varyings, interpolation)}
 }
 
 // User-provided code (bindings, structs, vertex function)
@@ -1087,7 +1153,10 @@ ${varyingOutputAssign}
   //   y: top (1) or bottom (0) of the strip
   // Useful for wireframe rendering and debugging strip connectivity
   output.triStripCoord = vec2f(floor(f32(vertexIndex) * 0.5), f32(vertexIndex % 2u));
-
+${screenCoord ? `
+  // lineCoord is relative to half the width
+  output.screenCoord = vec3f(lineCoord * (0.5 * width), pB.z);
+` : ''}
   return output;
 }
 `;
@@ -1096,18 +1165,24 @@ ${varyingOutputAssign}
 /**
  * Create the fragment shader
  */
-function createFragmentShader({ userCode, varyings }: FragmentShaderOptions): string {
+function createFragmentShader({
+  userCode,
+  varyings,
+  entryPoint,
+  screenCoord,
+  interpolation,
+}: FragmentShaderOptions): string {
   // Generate varying declarations for FragmentInput
   const varyingInputDecls = varyings.map((v, i) =>
-    `  @location(${i + 1}) ${v.name}: ${v.type},`
+    `  ${declareVarying(i + 1, v, interpolation)}`
   ).join('\n');
 
   // Library debug varyings come after user varyings
   const debugVaryingStartLoc = varyings.length + 1;
 
   // Generate varying arguments for getColor call
-  const varyingArgs = varyings.map(v => `input.${v.name}`).join(', ');
-  const getColorArgs = varyingArgs ? `, ${varyingArgs}` : '';
+  const getColorArgs = [...varyings.map(v => v.name), ...(screenCoord ? ['screenCoord'] : [])]
+    .map(name => `, input.${name}`).join('');
 
   // Detect if user's getColor expects debug varyings by checking for instanceID in the code
   const wantsDebugVaryings = /\binstanceID\b/.test(userCode);
@@ -1147,19 +1222,19 @@ struct Uniforms {
 
 struct FragmentInput {
   // Line coordinate for SDF-based effects
-  @location(0) lineCoord: vec2f,
+  ${declareVarying(0, { name: 'lineCoord', type: 'vec2f' }, interpolation)}
 ${varyingInputDecls}
   // Debug: segment index (negative for caps)
   @location(${debugVaryingStartLoc}) instanceID: f32,
   // Debug: position in triangle strip (for wireframe)
-  @location(${debugVaryingStartLoc + 1}) triStripCoord: vec2f,
+  @location(${debugVaryingStartLoc + 1}) triStripCoord: vec2f,${declareScreenCoord(screenCoord, varyings, interpolation)}
 }
 
 ${userCode}
-
+${entryPoint !== undefined ? '' : `
 @fragment
 fn fragmentMain(input: FragmentInput) -> @location(0) vec4f {
   return getColor(input.lineCoord${getColorArgs}${debugArgs});
 }
-`;
+`}`;
 }

@@ -1,0 +1,49 @@
+{
+  "canvas": {
+    "width": 256,
+    "height": 128
+  },
+  "options": {
+    "join": "round",
+    "cap": "round",
+    "fragmentEntryPoint": "tubeFragment"
+  },
+  "positions": [
+    [-0.8, -0.6, 0.5],
+    [0.8, 0.6, 0.5],
+    [0.8, -0.6, 0.5],
+    [-0.8, 0.6, 0.5]
+  ],
+  "vertexShader": [
+    "@group(1) @binding(0) var<storage, read> positions: array<vec4f>;",
+    "",
+    "struct Vertex {",
+    "  position: vec4f,",
+    "  width: f32,",
+    "  t: f32,",
+    "}",
+    "",
+    "fn getVertex(index: u32) -> Vertex {",
+    "  let p = positions[index];",
+    "  return Vertex(p, 30.0, f32(index) / 3.0);",
+    "}"
+  ],
+  "shader": {
+    "type": "custom",
+    "wgsl": [
+      "struct Output {",
+      "  @location(0) color: vec4f,",
+      "  @builtin(frag_depth) depth: f32,",
+      "}",
+      "",
+      "// The depth of a round tube, so that the line passes through itself where it crosses",
+      "@fragment",
+      "fn tubeFragment(input: FragmentInput) -> Output {",
+      "  let height = sqrt(max(0.0, 1.0 - dot(input.lineCoord, input.lineCoord)));",
+      "  let color = mix(vec3f(0.9, 0.3, 0.1), vec3f(0.1, 0.4, 0.9), input.t);",
+      "  return Output(vec4f(color * (0.3 + 0.7 * height), 1.0), 0.5 - 0.1 * height);",
+      "}"
+    ]
+  },
+  "depth": true
+}
