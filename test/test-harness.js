@@ -20,11 +20,15 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 // Inject WebGPU globals
 Object.assign(globalThis, globals);
 
+// Dawn is torn down with the object `create` returns, and a device in use after
+// that aborts the process, so keep it for as long as the process runs.
+let gpu;
+
 /**
  * Initialize headless WebGPU
  */
 export async function initWebGPU() {
-  const gpu = create([]);
+  gpu = create([]);
 
   const adapter = await gpu.requestAdapter();
   if (!adapter) {
